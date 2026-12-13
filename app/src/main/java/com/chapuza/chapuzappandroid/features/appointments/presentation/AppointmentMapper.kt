@@ -31,7 +31,7 @@ private fun String.toAppointmentStatus(): AppointmentStatus = when (this) {
     else -> AppointmentStatus.Pending // PENDIENTE y cualquier estado nuevo
 }
 
- fun Instant.toLocalText(): String =
+private fun Instant.toLocalText(): String =
     atZone(ZoneId.systemDefault())
         .format(dateFormatter)
         .replace(".", "")

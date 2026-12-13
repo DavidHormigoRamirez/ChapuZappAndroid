@@ -5,6 +5,7 @@ import com.chapuza.chapuzappandroid.core.data.remote.AuthInterceptor
 import com.chapuza.chapuzappandroid.core.data.remote.UsersApi
 import com.chapuza.chapuzappandroid.features.appointments.data.remote.CitasApi
 import com.chapuza.chapuzappandroid.features.auth.data.remote.AuthApi
+import com.chapuza.chapuzappandroid.features.booking.data.remote.BookingApi
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dagger.Module
@@ -66,5 +67,11 @@ object NetworkModule {
     @Singleton
     fun provideCitasApi(retrofit: Retrofit): CitasApi {
         return retrofit.create(CitasApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideBookingApi(retrofit: Retrofit): BookingApi {
+        return retrofit.create(BookingApi::class.java)
     }
 }
