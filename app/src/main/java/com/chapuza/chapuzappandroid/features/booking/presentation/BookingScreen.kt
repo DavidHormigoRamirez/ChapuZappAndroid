@@ -34,9 +34,6 @@ import com.chapuza.chapuzappandroid.core.ui.components.ChapuChip
 import com.chapuza.chapuzappandroid.core.ui.components.ChapuEmptyState
 import com.chapuza.chapuzappandroid.core.ui.components.ChapuTopBar
 import com.chapuza.chapuzappandroid.core.ui.theme.ChapuZappAndroidTheme
-import com.chapuza.chapuzappandroid.features.appointments.data.dto.ProfesionalReservaDto
-import com.chapuza.chapuzappandroid.features.appointments.data.dto.ServicioReservaDto
-import kotlin.math.roundToInt
 
 @Composable
 fun BookingScreen(
@@ -56,15 +53,10 @@ fun BookingScreen(
         }
     }
 
-    val confirmation = state.confirmation
+    val confirmation = ((state as? BookingUiState.Success)?.booking as? BookingStatus.Confirmed)?.confirmation
     if (confirmation != null) {
-        // Paso 3: cita creada
         BookingConfirmationScreen(
-            professionalName = confirmation.professionalName,
-            service = confirmation.service,
-            price = confirmation.price,
-            dateTime = confirmation.dateTime,
-            address = confirmation.address,
+            confirmation = confirmation,
             onViewAppointments = onViewAppointments,
             modifier = modifier,
         )
@@ -75,22 +67,22 @@ fun BookingScreen(
                 .background(MaterialTheme.colorScheme.background),
         ) {
             ChapuTopBar(title = "Reservar cita", onBack = onBack) // TODO: pasar a strings.xml
-            when {
-                state.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            when (val current = state) {
+                is BookingUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
 
-                state.loadError != null -> ChapuEmptyState(
+                is BookingUiState.Error -> ChapuEmptyState(
                     icon = Icons.Outlined.CloudOff,
                     title = "Algo ha fallado", // TODO: pasar a strings.xml
-                    message = state.loadError.orEmpty(),
+                    message = current.message,
                     onClick = viewModel::loadProfessional,
                     buttonText = "Reintentar", // TODO: pasar a strings.xml
                 )
 
-                else -> BookingContent(
-                    state = state,
-                    onServicioSelect = viewModel::onServicioSelect,
+                is BookingUiState.Success -> BookingContent(
+                    state = current,
+                    onServiceSelect = viewModel::onServiceSelect,
                     onDaySelect = viewModel::onDaySelect,
                     onSlotSelect = viewModel::onSlotSelect,
                     onRetrySlots = viewModel::retrySlots,
@@ -103,16 +95,17 @@ fun BookingScreen(
 
 @Composable
 private fun BookingContent(
-    state: BookingUiState,
-    onServicioSelect: (ServicioReservaDto) -> Unit,
+    state: BookingUiState.Success,
+    onServiceSelect: (BookingService) -> Unit,
     onDaySelect: (Int) -> Unit,
     onSlotSelect: (BookingSlot) -> Unit,
     onRetrySlots: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val profesional = state.profesional ?: return
-    val servicio = state.selectedServicio ?: return
+    val professional = state.professional
+    val service = state.selectedService
+    val isBooking = state.booking is BookingStatus.Booking
 
     Column(modifier = modifier.fillMaxSize()) {
         Column(
@@ -123,24 +116,24 @@ private fun BookingContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             BookingProfessionalHeader(
-                name = profesional.nombre,
-                service = servicio.nombre,
-                duration = "${servicio.duracionMin} min",
-                price = servicio.precio.roundToInt(),
+                name = professional.name,
+                service = service.name,
+                duration = "${service.durationMin} min",
+                price = service.price,
             )
 
             // Paso 1: servicio (solo si hay varios)
-            if (profesional.servicios.size > 1) {
+            if (professional.services.size > 1) {
                 SectionTitle("Servicio") // TODO: pasar a strings.xml
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    profesional.servicios.forEach { s ->
+                    professional.services.forEach { s ->
                         ChapuChip(
-                            text = "${s.nombre} · ${s.precio.roundToInt()} €",
-                            selected = s.idServicio == servicio.idServicio,
-                            onClick = { onServicioSelect(s) },
+                            text = "${s.name} · ${s.price} €",
+                            selected = s.id == service.id,
+                            onClick = { onServiceSelect(s) },
                         )
                     }
                 }
@@ -156,51 +149,57 @@ private fun BookingContent(
             )
 
             SectionTitle("Elige la hora") // TODO: pasar a strings.xml
-            when {
-                state.selectedDay == null -> HintText("Elige un día para ver las horas libres")
+            when (val slots = state.slots) {
+                is BookingSlotsState.NoDaySelected ->
+                    HintText("Elige un día para ver las horas libres")
 
-                state.isLoadingSlots -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                is BookingSlotsState.Loading ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
 
-                state.slotsError != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HintText(state.slotsError)
-                    ChapuButton(
-                        text = "Reintentar", // TODO: pasar a strings.xml
-                        onClick = onRetrySlots,
-                        variant = ChapuButtonVariant.Secondary,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                state.slots.isEmpty() -> HintText("No hay horas libres este día, prueba con otro")
-
-                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.slots.chunked(3).forEach { row ->
-                        Row(
+                is BookingSlotsState.Error ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HintText(slots.message)
+                        ChapuButton(
+                            text = "Reintentar", // TODO: pasar a strings.xml
+                            onClick = onRetrySlots,
+                            variant = ChapuButtonVariant.Secondary,
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            row.forEach { slot ->
-                                BookingTimeSlot(
-                                    time = slot.label,
-                                    isSelected = slot == state.selectedSlot,
-                                    onClick = { onSlotSelect(slot) },
-                                    modifier = Modifier.weight(1f),
-                                )
+                        )
+                    }
+
+                is BookingSlotsState.Loaded ->
+                    if (slots.slots.isEmpty()) {
+                        HintText("No hay horas libres este día, prueba con otro")
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            slots.slots.chunked(3).forEach { row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    row.forEach { slot ->
+                                        BookingTimeSlot(
+                                            time = slot.label,
+                                            isSelected = slot == state.selectedSlot,
+                                            onClick = { onSlotSelect(slot) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                }
                             }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
-                }
             }
         }
 
         // Paso 3: confirmar
         ChapuButton(
-            text = if (state.isBooking) "Reservando…" else "Confirmar reserva", // TODO: pasar a strings.xml
+            text = if (isBooking) "Reservando…" else "Confirmar reserva", // TODO: pasar a strings.xml
             onClick = onConfirm,
-            enabled = state.selectedSlot != null && !state.isBooking,
+            enabled = state.selectedSlot != null && !isBooking,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
@@ -225,30 +224,31 @@ private fun HintText(text: String) {
 @Preview(showBackground = true, widthDp = 360, heightDp = 780)
 @Composable
 private fun BookingContentPreview() {
-    val fugas = ServicioReservaDto(1, "Reparación de fugas", 45.0, 60)
+    val fugas = BookingService(1, "Reparación de fugas", 45, 60)
     ChapuZappAndroidTheme {
         BookingContent(
-            state = BookingUiState(
-                isLoading = false,
-                profesional = ProfesionalReservaDto(
-                    idProfesional = 1,
-                    nombre = "Antonio Ruiz",
-                    direccion = "Calle Larios 10, Málaga",
-                    servicios = listOf(fugas, ServicioReservaDto(2, "Cambio de grifo", 55.0, 60)),
+            state = BookingUiState.Success(
+                professional = BookingProfessional(
+                    id = 1,
+                    name = "Antonio Ruiz",
+                    address = "Calle Larios 10, Málaga",
+                    services = listOf(fugas, BookingService(2, "Cambio de grifo", 55, 60)),
                 ),
-                selectedServicio = fugas,
+                selectedService = fugas,
                 monthLabel = "Diciembre 2026",
                 days = sampleDays,
                 selectedDay = 15,
-                slots = listOf(
-                    BookingSlot("a", "09:00"),
-                    BookingSlot("b", "10:00"),
-                    BookingSlot("c", "11:00"),
-                    BookingSlot("d", "12:00"),
+                slots = BookingSlotsState.Loaded(
+                    listOf(
+                        BookingSlot("a", "09:00"),
+                        BookingSlot("b", "10:00"),
+                        BookingSlot("c", "11:00"),
+                        BookingSlot("d", "12:00"),
+                    ),
                 ),
                 selectedSlot = BookingSlot("b", "10:00"),
             ),
-            onServicioSelect = {},
+            onServiceSelect = {},
             onDaySelect = {},
             onSlotSelect = {},
             onRetrySlots = {},
@@ -256,4 +256,3 @@ private fun BookingContentPreview() {
         )
     }
 }
-

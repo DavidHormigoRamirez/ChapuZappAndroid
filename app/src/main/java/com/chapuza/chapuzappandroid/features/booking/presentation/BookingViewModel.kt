@@ -5,11 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.chapuza.chapuzappandroid.core.navigation.Routes
-import com.chapuza.chapuzappandroid.features.appointments.data.ICitasRepository
-import com.chapuza.chapuzappandroid.features.appointments.data.dto.ProfesionalReservaDto
-import com.chapuza.chapuzappandroid.features.appointments.data.dto.ServicioReservaDto
-import com.chapuza.chapuzappandroid.features.appointments.presentation.citasErrorMessage
-import com.chapuza.chapuzappandroid.features.appointments.presentation.toLocalText
+import com.chapuza.chapuzappandroid.features.booking.data.IBookingRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -18,59 +14,53 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
-import java.util.Locale
 import javax.inject.Inject
-import kotlin.math.roundToInt
 
-data class BookingSlot(
-    val inicio: String,
-    val label: String,
-)
+sealed class BookingUiState {
+    object Loading : BookingUiState()
 
-data class BookingConfirmation(
-    val professionalName: String,
-    val service: String,
-    val price: Int,
-    val dateTime: String,
-    val address: String,
-)
+    data class Error(val message: String) : BookingUiState()
 
-data class BookingUiState(
-    val isLoading: Boolean = true,
-    val loadError: String? = null,
-    val profesional: ProfesionalReservaDto? = null,
-    val selectedServicio: ServicioReservaDto? = null,
-    val monthLabel: String = "",
-    val days: List<BookingDay> = emptyList(),
-    val selectedDay: Int? = null,
-    val slots: List<BookingSlot> = emptyList(),
-    val isLoadingSlots: Boolean = false,
-    val slotsError: String? = null,
-    val selectedSlot: BookingSlot? = null,
-    val isBooking: Boolean = false,
-    val confirmation: BookingConfirmation? = null,
-)
+    data class Success(
+        val professional: BookingProfessional,
+        val selectedService: BookingService,
+        val monthLabel: String,
+        val days: List<BookingDay>,
+        val selectedDay: Int? = null,
+        val slots: BookingSlotsState = BookingSlotsState.NoDaySelected,
+        val selectedSlot: BookingSlot? = null,
+        val booking: BookingStatus = BookingStatus.Idle,
+    ) : BookingUiState()
+}
+
+sealed class BookingSlotsState {
+    object NoDaySelected : BookingSlotsState()
+    object Loading : BookingSlotsState()
+    data class Error(val message: String) : BookingSlotsState()
+    data class Loaded(val slots: List<BookingSlot>) : BookingSlotsState()
+}
+
+sealed class BookingStatus {
+    object Idle : BookingStatus()
+    object Booking : BookingStatus()
+    data class Confirmed(val confirmation: BookingConfirmation) : BookingStatus()
+}
 
 @HiltViewModel
 class BookingViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    private val repository: ICitasRepository,
+    private val repository: IBookingRepository,
 ) : ViewModel() {
 
     private val professionalId: Int? =
         savedStateHandle.toRoute<Routes.BookingRoute>().professionalId.toIntOrNull()
 
-    private val locale = Locale.forLanguageTag("es-ES")
     private val dates: List<LocalDate> = (0L..6L).map { LocalDate.now().plusDays(it) }
     private var selectedDate: LocalDate? = null
     private var slotsJob: Job? = null
 
-    private val _uiState = MutableStateFlow(BookingUiState())
+    private val _uiState = MutableStateFlow<BookingUiState>(BookingUiState.Loading)
     val uiState: StateFlow<BookingUiState> = _uiState.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
@@ -83,55 +73,45 @@ class BookingViewModel @Inject constructor(
     fun loadProfessional() {
         val id = professionalId
         if (id == null) {
-            _uiState.update { it.copy(isLoading = false, loadError = "Profesional no válido") }
+            _uiState.value = BookingUiState.Error("Profesional no válido")
             return
         }
-        _uiState.update { it.copy(isLoading = true, loadError = null) }
+        _uiState.value = BookingUiState.Loading
         viewModelScope.launch {
             repository.getProfesional(id)
-                .onSuccess { pro ->
-                    if (pro.servicios.isEmpty()) {
-                        _uiState.update {
-                            it.copy(isLoading = false, loadError = "Este profesional todavía no tiene servicios")
-                        }
+                .onSuccess { dto ->
+                    val professional = dto.toBookingProfessional()
+                    val firstService = professional.services.firstOrNull()
+                    _uiState.value = if (firstService == null) {
+                        BookingUiState.Error("Este profesional todavía no tiene servicios")
                     } else {
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                profesional = pro,
-                                selectedServicio = pro.servicios.first(),
-                                monthLabel = monthLabel(),
-                                days = dates.map { date -> date.toBookingDay() },
-                            )
-                        }
+                        BookingUiState.Success(
+                            professional = professional,
+                            selectedService = firstService,
+                            monthLabel = dates.first().toMonthLabel(),
+                            days = dates.map { it.toBookingDay() },
+                        )
                     }
                 }
                 .onFailure { e ->
-                    _uiState.update { it.copy(isLoading = false, loadError = citasErrorMessage(e)) }
+                    _uiState.value = BookingUiState.Error(bookingErrorMessage(e))
                 }
         }
     }
 
-    fun onServicioSelect(servicio: ServicioReservaDto) {
-        _uiState.update { it.copy(selectedServicio = servicio) }
+    fun onServiceSelect(service: BookingService) {
+        updateSuccess { it.copy(selectedService = service) }
     }
 
     fun onDaySelect(dayNumber: Int) {
         val date = dates.firstOrNull { it.dayOfMonth == dayNumber } ?: return
         selectedDate = date
-        _uiState.update {
-            it.copy(
-                selectedDay = dayNumber,
-                selectedSlot = null,
-                slots = emptyList(),
-                slotsError = null,
-            )
-        }
+        updateSuccess { it.copy(selectedDay = dayNumber, selectedSlot = null) }
         loadSlots(date)
     }
 
     fun onSlotSelect(slot: BookingSlot) {
-        _uiState.update { it.copy(selectedSlot = slot) }
+        updateSuccess { it.copy(selectedSlot = slot) }
     }
 
     fun retrySlots() {
@@ -141,7 +121,7 @@ class BookingViewModel @Inject constructor(
     private fun loadSlots(date: LocalDate) {
         val id = professionalId ?: return
         slotsJob?.cancel()
-        _uiState.update { it.copy(isLoadingSlots = true, slotsError = null) }
+        updateSuccess { it.copy(slots = BookingSlotsState.Loading) }
         slotsJob = viewModelScope.launch {
             val result = repository.getDisponibilidad(id, date.toString()) // AAAA-MM-DD
             ensureActive() // si el usuario cambió de día, se descarta esta respuesta
@@ -149,42 +129,30 @@ class BookingViewModel @Inject constructor(
                 .onSuccess { disponibilidad ->
                     val slots = disponibilidad.franjas
                         .sortedBy { it.inicio }
-                        .map { BookingSlot(inicio = it.inicio, label = it.inicio.toLocalHour()) }
-                    _uiState.update { it.copy(isLoadingSlots = false, slots = slots) }
+                        .map { it.toBookingSlot() }
+                    updateSuccess { it.copy(slots = BookingSlotsState.Loaded(slots)) }
                 }
                 .onFailure { e ->
-                    _uiState.update { it.copy(isLoadingSlots = false, slotsError = citasErrorMessage(e)) }
+                    updateSuccess { it.copy(slots = BookingSlotsState.Error(bookingErrorMessage(e))) }
                 }
         }
     }
 
     fun confirmBooking() {
-        val state = _uiState.value
-        val pro = state.profesional ?: return
-        val servicio = state.selectedServicio ?: return
+        val state = _uiState.value as? BookingUiState.Success ?: return
         val slot = state.selectedSlot ?: return
-        if (state.isBooking) return
+        if (state.booking != BookingStatus.Idle) return
 
-        _uiState.update { it.copy(isBooking = true) }
+        updateSuccess { it.copy(booking = BookingStatus.Booking) }
         viewModelScope.launch {
-            repository.reservar(pro.idProfesional, servicio.idServicio, slot.inicio)
+            repository.reservar(state.professional.id, state.selectedService.id, slot.start)
                 .onSuccess { cita ->
-                    _uiState.update {
-                        it.copy(
-                            isBooking = false,
-                            confirmation = BookingConfirmation(
-                                professionalName = pro.nombre,
-                                service = servicio.nombre,
-                                price = servicio.precio.roundToInt(),
-                                dateTime = Instant.parse(cita.inicio).toLocalText(),
-                                address = pro.direccion ?: "Dirección a acordar con el profesional",
-                            ),
-                        )
-                    }
+                    val confirmation = cita.toBookingConfirmation(state.professional, state.selectedService)
+                    updateSuccess { it.copy(booking = BookingStatus.Confirmed(confirmation)) }
                 }
                 .onFailure { e ->
-                    _message.value = citasErrorMessage(e)
-                    _uiState.update { it.copy(isBooking = false, selectedSlot = null) }
+                    _message.value = bookingErrorMessage(e)
+                    updateSuccess { it.copy(booking = BookingStatus.Idle, selectedSlot = null) }
                     selectedDate?.let { loadSlots(it) }
                 }
         }
@@ -194,21 +162,10 @@ class BookingViewModel @Inject constructor(
         _message.value = null
     }
 
-    private fun monthLabel(): String {
-        val first = dates.first()
-        val month = first.month.getDisplayName(TextStyle.FULL, locale).replaceFirstChar { it.uppercase() }
-        return "$month ${first.year}"
+    // Solo cambia el estado si estamos en Success; en cualquier otro estado no hace nada.
+    private inline fun updateSuccess(transform: (BookingUiState.Success) -> BookingUiState.Success) {
+        _uiState.update { state ->
+            if (state is BookingUiState.Success) transform(state) else state
+        }
     }
-
-    private fun LocalDate.toBookingDay(): BookingDay = BookingDay(
-        dayName = dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
-            .replace(".", "")
-            .replaceFirstChar { it.uppercase() },
-        dayNumber = dayOfMonth,
-        isAvailable = true,
-    )
-
-    private fun String.toLocalHour(): String =
-        Instant.parse(this).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
 }
-

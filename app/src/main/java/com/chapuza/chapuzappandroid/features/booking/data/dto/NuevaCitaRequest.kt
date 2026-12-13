@@ -1,4 +1,4 @@
-package com.chapuza.chapuzappandroid.features.appointments.data.dto
+package com.chapuza.chapuzappandroid.features.booking.data.dto
 
 data class NuevaCitaRequest(
     val profesionalId: Int,
